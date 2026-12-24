@@ -103,6 +103,9 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
   #renderedZoom: number | null = null;
   #hoveredKey: string | null = null;
   #hoveredShift = 0;
+  #clickCapture = true;
+  #pointerDownPos: { readonly x: number; readonly y: number } | null = null;
+  #dragMoved = false;
   #moveRafId: number | null = null;
   #redrawRafId: number | null = null;
   #pendingMouseEvent: MouseEvent | null = null;
@@ -148,6 +151,7 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
       pane: "overlayPane",
       padding: DEFAULT_PADDING,
       interactive: true,
+      stopPropagationOnHit: true,
       renderer: "auto",
       maxDpr: DEFAULT_MAX_DPR,
       worldCopies: true,
@@ -193,6 +197,7 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
 
     const paneName = this.options.pane ?? "overlayPane";
     const interactive = this.options.interactive !== false;
+    const stopPropagationOnHit = this.options.stopPropagationOnHit !== false;
 
     if (this.#mode === "canvas") {
       const paneEl = map.getPane(paneName) ?? map.getPanes().overlayPane;
@@ -202,7 +207,7 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
       canvas.style.top = "0";
       canvas.style.left = "0";
       canvas.style.transformOrigin = "0 0";
-      canvas.style.pointerEvents = interactive ? "auto" : "none";
+      canvas.style.pointerEvents = "none";
       if (this.options.zIndex !== undefined) {
         canvas.style.zIndex = String(this.options.zIndex);
       }
@@ -217,31 +222,39 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
       map.on("zoomend", this.#onZoomEnd, this);
 
       if (interactive) {
+        this.#clickCapture = stopPropagationOnHit;
         const container = map.getContainer();
+        container.addEventListener("pointerdown", this.#onPointerDown, true);
         container.addEventListener("mousemove", this.#onPointerMove);
-        container.addEventListener("click", this.#onPointerClick);
-        container.addEventListener("dblclick", this.#onPointerDblClick);
-        container.addEventListener("contextmenu", this.#onPointerContextMenu);
+        container.addEventListener("click", this.#onPointerClick, this.#clickCapture);
+        container.addEventListener("dblclick", this.#onPointerDblClick, this.#clickCapture);
+        container.addEventListener("contextmenu", this.#onPointerContextMenu, this.#clickCapture);
         container.addEventListener("mouseout", this.#onPointerOut);
       }
     } else {
-      this.#domFallback = new DomFallbackRenderer<TData>(map, paneName, interactive, {
-        onClick: (item, worldShift, ev) => {
-          this.#emitSpriteEvent("spriteclick", item, worldShift, ev.containerPoint, ev.originalEvent);
+      this.#domFallback = new DomFallbackRenderer<TData>(
+        map,
+        paneName,
+        interactive,
+        {
+          onClick: (item, worldShift, ev) => {
+            this.#emitSpriteEvent("spriteclick", item, worldShift, ev.containerPoint, ev.originalEvent);
+          },
+          onDblClick: (item, worldShift, ev) => {
+            this.#emitSpriteEvent("spritedblclick", item, worldShift, ev.containerPoint, ev.originalEvent);
+          },
+          onContextMenu: (item, worldShift, ev) => {
+            this.#emitSpriteEvent("spritecontextmenu", item, worldShift, ev.containerPoint, ev.originalEvent);
+          },
+          onMouseOver: (item, worldShift, ev) => {
+            this.#emitSpriteEvent("spritehover", item, worldShift, ev.containerPoint, ev.originalEvent);
+          },
+          onMouseOut: (item, worldShift, ev) => {
+            this.#emitSpriteEvent("spriteout", item, worldShift, ev.containerPoint, ev.originalEvent);
+          },
         },
-        onDblClick: (item, worldShift, ev) => {
-          this.#emitSpriteEvent("spritedblclick", item, worldShift, ev.containerPoint, ev.originalEvent);
-        },
-        onContextMenu: (item, worldShift, ev) => {
-          this.#emitSpriteEvent("spritecontextmenu", item, worldShift, ev.containerPoint, ev.originalEvent);
-        },
-        onMouseOver: (item, worldShift, ev) => {
-          this.#emitSpriteEvent("spritehover", item, worldShift, ev.containerPoint, ev.originalEvent);
-        },
-        onMouseOut: (item, worldShift, ev) => {
-          this.#emitSpriteEvent("spriteout", item, worldShift, ev.containerPoint, ev.originalEvent);
-        },
-      });
+        stopPropagationOnHit,
+      );
       map.on("moveend", this.#onMoveEnd, this);
       map.on("zoomend", this.#onZoomEnd, this);
     }
@@ -270,15 +283,20 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     map.off("zoomend", this.#onZoomEnd, this);
 
     const container = map.getContainer();
+    container.removeEventListener("pointerdown", this.#onPointerDown, true);
     container.removeEventListener("mousemove", this.#onPointerMove);
-    container.removeEventListener("click", this.#onPointerClick);
-    container.removeEventListener("dblclick", this.#onPointerDblClick);
-    container.removeEventListener("contextmenu", this.#onPointerContextMenu);
+    container.removeEventListener("click", this.#onPointerClick, this.#clickCapture);
+    container.removeEventListener("dblclick", this.#onPointerDblClick, this.#clickCapture);
+    container.removeEventListener("contextmenu", this.#onPointerContextMenu, this.#clickCapture);
     container.removeEventListener("mouseout", this.#onPointerOut);
 
+    this.#pointerDownPos = null;
+    this.#dragMoved = false;
+
     if (this.#hoveredKey !== null) {
-      container.classList.remove("leaflet-interactive");
+      this.#removeInteractiveClass(map, container);
       this.#hoveredKey = null;
+      this.#hoveredShift = 0;
     }
 
     if (this.#domFallback !== null) {
@@ -868,12 +886,44 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     this.redraw();
   };
 
+  #removeInteractiveClass(map: L.Map, container: HTMLElement): void {
+    if (!(map as unknown as { _hoveredCanvasLayer?: unknown })._hoveredCanvasLayer) {
+      container.classList.remove("leaflet-interactive");
+    }
+  }
+
+  #isBlockedOverlayTarget(target: EventTarget | null, container: HTMLElement): boolean {
+    let el: Element | null =
+      target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+    while (el !== null && el !== container) {
+      if (
+        el.classList.contains("leaflet-control") ||
+        el.classList.contains("leaflet-control-container") ||
+        el.classList.contains("leaflet-popup-pane") ||
+        el.classList.contains("leaflet-tooltip-pane") ||
+        (el as { _leaflet_disable_click?: boolean })._leaflet_disable_click === true
+      ) {
+        return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  #isMapDraggingMoved(map: L.Map): boolean {
+    return Boolean((map.dragging as { moved?: () => boolean } | undefined)?.moved?.());
+  }
+
+  #isMapDraggingMoving(map: L.Map): boolean {
+    return Boolean((map.dragging as { moving?: () => boolean } | undefined)?.moving?.());
+  }
+
   #clearHoverState(): void {
     if (this.#hoveredKey === null) return;
     this.#hoveredKey = null;
     this.#hoveredShift = 0;
     if (this.#mapRef !== null) {
-      this.#mapRef.getContainer().classList.remove("leaflet-interactive");
+      this.#removeInteractiveClass(this.#mapRef, this.#mapRef.getContainer());
     }
   }
 
@@ -908,7 +958,16 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     this.redraw();
   };
 
+  readonly #onPointerDown = (ev: PointerEvent): void => {
+    this.#pointerDownPos = { x: ev.clientX, y: ev.clientY };
+    this.#dragMoved = false;
+  };
+
   readonly #onPointerMove = (ev: MouseEvent): void => {
+    const down = this.#pointerDownPos;
+    if (down !== null && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 4) {
+      this.#dragMoved = true;
+    }
     this.#pendingMouseEvent = ev;
     if (this.#moveRafId !== null) return;
     this.#moveRafId = requestAnimationFrame(() => {
@@ -919,6 +978,21 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
       if (map === null || lastEv === null || this.options.interactive === false) return;
 
       const container = map.getContainer();
+      if (this.#isBlockedOverlayTarget(lastEv.target, container) || this.#isMapDraggingMoving(map)) {
+        if (this.#hoveredKey !== null) {
+          const prev = this.#items.get(this.#hoveredKey);
+          const prevShift = this.#hoveredShift;
+          this.#hoveredKey = null;
+          this.#hoveredShift = 0;
+          this.#removeInteractiveClass(map, container);
+          if (prev !== undefined) {
+            const pt = eventToContainerPoint(map, lastEv);
+            this.#emitSpriteEvent("spriteout", prev, prevShift, pt, lastEv);
+          }
+        }
+        return;
+      }
+
       this.#ensureHitGridBuilt();
       const pt = eventToContainerPoint(map, lastEv);
       const hit = this.#hitGrid.pick(pt.x, pt.y);
@@ -943,7 +1017,7 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
         const prevShift = this.#hoveredShift;
         this.#hoveredKey = null;
         this.#hoveredShift = 0;
-        container.classList.remove("leaflet-interactive");
+        this.#removeInteractiveClass(map, container);
         if (prev !== undefined) {
           this.#emitSpriteEvent("spriteout", prev, prevShift, pt, lastEv);
         }
@@ -953,34 +1027,49 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
 
   readonly #onPointerClick = (ev: MouseEvent): void => {
     const map = this.#mapRef;
-    if (map === null || this.options.interactive === false) return;
+    const wasDrag = this.#dragMoved || (map !== null && this.#isMapDraggingMoved(map));
+    this.#pointerDownPos = null;
+    this.#dragMoved = false;
+    if (map === null || this.options.interactive === false || wasDrag) return;
+    if (this.#isBlockedOverlayTarget(ev.target, map.getContainer())) return;
     this.#ensureHitGridBuilt();
     const pt = eventToContainerPoint(map, ev);
     const hit = this.#hitGrid.pick(pt.x, pt.y);
     if (hit !== null) {
       this.#emitSpriteEvent("spriteclick", hit.item.item, hit.item.worldShift, pt, ev);
+      if (this.options.stopPropagationOnHit !== false) {
+        ev.stopPropagation();
+      }
     }
   };
 
   readonly #onPointerDblClick = (ev: MouseEvent): void => {
     const map = this.#mapRef;
     if (map === null || this.options.interactive === false) return;
+    if (this.#isBlockedOverlayTarget(ev.target, map.getContainer())) return;
     this.#ensureHitGridBuilt();
     const pt = eventToContainerPoint(map, ev);
     const hit = this.#hitGrid.pick(pt.x, pt.y);
     if (hit !== null) {
       this.#emitSpriteEvent("spritedblclick", hit.item.item, hit.item.worldShift, pt, ev);
+      if (this.options.stopPropagationOnHit !== false) {
+        ev.stopPropagation();
+      }
     }
   };
 
   readonly #onPointerContextMenu = (ev: MouseEvent): void => {
     const map = this.#mapRef;
     if (map === null || this.options.interactive === false) return;
+    if (this.#isBlockedOverlayTarget(ev.target, map.getContainer())) return;
     this.#ensureHitGridBuilt();
     const pt = eventToContainerPoint(map, ev);
     const hit = this.#hitGrid.pick(pt.x, pt.y);
     if (hit !== null) {
       this.#emitSpriteEvent("spritecontextmenu", hit.item.item, hit.item.worldShift, pt, ev);
+      if (this.options.stopPropagationOnHit !== false) {
+        ev.stopPropagation();
+      }
     }
   };
 
@@ -993,7 +1082,7 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     const prevShift = this.#hoveredShift;
     this.#hoveredKey = null;
     this.#hoveredShift = 0;
-    map.getContainer().classList.remove("leaflet-interactive");
+    this.#removeInteractiveClass(map, map.getContainer());
     if (prev !== undefined) {
       const pt = eventToContainerPoint(map, ev);
       this.#emitSpriteEvent("spriteout", prev, prevShift, pt, ev);

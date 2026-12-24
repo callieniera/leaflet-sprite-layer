@@ -28,6 +28,7 @@ export interface SpriteLayerOptions {
   readonly attribution?: string;
   readonly padding?: number;
   readonly interactive?: boolean;
+  readonly stopPropagationOnHit?: boolean;
   readonly renderer?: SpriteRendererMode;
   readonly maxDpr?: number;
   readonly worldCopies?: boolean;

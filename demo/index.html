@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>leaflet-sprite-layer Interactive Demo</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@2.0.0-beta.6/dist/leaflet.css" crossorigin="">
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, sans-serif; }
+    #map { width: 100%; height: 100%; }
+    .hud {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      z-index: 1000;
+      background: rgba(15, 23, 42, 0.92);
+      color: #f8fafc;
+      padding: 12px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      line-height: 1.5;
+      min-width: 240px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    }
+    .hud h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
+    .hud label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
+    .hud select { background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 4px; padding: 2px 6px; }
+    .hud .stat { font-family: ui-monospace, SFMono-Regular, monospace; color: #93c5fd; margin-top: 8px; border-top: 1px solid #334155; padding-top: 8px; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "leaflet": "https://unpkg.com/leaflet@2.0.0-beta.6/dist/leaflet.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="map"></div>
+  <div class="hud">
+    <h1>leaflet-sprite-layer Demo</h1>
+    <label>
+      Sprites
+      <select id="count">
+        <option value="1000">1,000</option>
+        <option value="5000" selected>5,000</option>
+        <option value="20000">20,000</option>
+      </select>
+    </label>
+    <label>
+      Collision filter
+      <input id="collide" type="checkbox">
+    </label>
+    <div class="stat" id="status">Loading…</div>
+  </div>
+  <script type="module">
+    import { LeafletMap, TileLayer } from "leaflet";
+    import { createSpriteLayer } from "../dist/index.js";
+
+    const map = new LeafletMap("map", { worldCopyJump: false }).setView([22.3, 114.17], 4);
+    new TileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap contributors",
+      maxZoom: 18,
+    }).addTo(map);
+
+    const layer = createSpriteLayer({
+      renderer: "auto",
+      worldCopies: true,
+      interactive: true,
+      maxDpr: 2,
+    }).addTo(map);
+
+    const colors = ["#2563eb", "#059669", "#d97706", "#e11d48", "#7c3aed"];
+    const specs = colors.map((color, idx) => ({
+      kind: "spec",
+      spec: {
+        key: `dot-${idx}`,
+        width: 16,
+        height: 16,
+        draw: (ctx) => {
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(8, 8, 6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        },
+      },
+    }));
+
+    const statusEl = document.getElementById("status");
+    const countEl = document.getElementById("count");
+    const collideEl = document.getElementById("collide");
+    let lastPicked = "Click or hover a sprite";
+
+    function seed() {
+      const n = Number(countEl.value);
+      const collide = collideEl.checked;
+      const items = new Array(n);
+      let s = 42;
+      const rand = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+      for (let i = 0; i < n; i++) {
+        items[i] = {
+          key: `s-${i}`,
+          lat: (rand() - 0.5) * 140,
+          lng: (rand() - 0.5) * 340,
+          source: specs[i % specs.length],
+          hitRadius: 8,
+          collide,
+          rank: i,
+          data: { index: i },
+        };
+      }
+      const t0 = performance.now();
+      layer.setItems(items);
+      const dt = (performance.now() - t0).toFixed(1);
+      statusEl.textContent = `${n.toLocaleString()} sprites · setItems ${dt} ms · ${lastPicked}`;
+    }
+
+    layer.on("spriteclick", (ev) => {
+      lastPicked = `Picked ${ev.item.key} (shift ${ev.worldShift})`;
+      statusEl.textContent = lastPicked;
+    });
+
+    countEl.addEventListener("change", seed);
+    collideEl.addEventListener("change", seed);
+    seed();
+  </script>
+</body>
+</html>

@@ -1,0 +1,87 @@
+{
+  "name": "leaflet-sprite-layer",
+  "version": "0.1.0",
+  "description": "High-performance Canvas2D sprite layer for Leaflet with zero-Leaflet sprite caching, multi-world rendering, hit-testing, and rAF-chunked DOM fallback.",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "callieniera",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/callieniera/leaflet-sprite-layer.git"
+  },
+  "homepage": "https://github.com/callieniera/leaflet-sprite-layer#readme",
+  "bugs": {
+    "url": "https://github.com/callieniera/leaflet-sprite-layer/issues"
+  },
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./sprites": {
+      "import": {
+        "types": "./dist/sprites/index.d.ts",
+        "default": "./dist/sprites/index.js"
+      },
+      "require": {
+        "types": "./dist/sprites/index.d.cts",
+        "default": "./dist/sprites/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "leaflet",
+    "sprite",
+    "canvas",
+    "layer",
+    "markers",
+    "spatial-hash",
+    "collision",
+    "typescript",
+    "esm",
+    "commonjs",
+    "browser"
+  ],
+  "peerDependencies": {
+    "leaflet": "^2.0.0-beta.0 || ^2.0.0 || ^1.8.0"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.6",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "leaflet": "^2.0.0-beta.6",
+    "playwright": "^1.66.1",
+    "publint": "^0.3.25",
+    "typescript": "^7.1.2"
+  },
+  "scripts": {
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json && node scripts/build-formats.mjs",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "node --test tests/unit/*.test.mjs",
+    "check:zero-leaflet": "node scripts/check-zero-leaflet.mjs",
+    "check:exports": "npx publint --strict && npx attw --pack --profile node16",
+    "test:e2e": "node scripts/test-e2e.mjs",
+    "check:consumer": "node scripts/check-consumer.mjs",
+    "prepare": "npm run build",
+    "verify": "npm run build && npm run typecheck && npm run test:unit && npm run check:zero-leaflet && npm run check:exports && npm run test:e2e && npm run check:consumer"
+  }
+}

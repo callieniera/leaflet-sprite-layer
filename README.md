@@ -134,6 +134,7 @@ cache.dispose();
 | --- | --- | --- | --- |
 | `renderer` | `"auto" \| "canvas" \| "dom"` | `"auto"` | Canvas2D renderer with automatic fallback to keyed rAF-chunked DOM mode. |
 | `interactive` | `boolean` | `true` | Enables pointer hover/click/tap hit-testing and `sprite*` events. |
+| `stopPropagationOnHit` | `boolean` | `true` | Stops `click`, `dblclick`, and `contextmenu` propagation when a sprite is hit so underlying layers and the map do not also fire. |
 | `maxDpr` | `number` | `3` | Upper clamp for device pixel ratio (`1..maxDpr`, snapped in `0.25` increments). |
 | `worldCopies` | `boolean` | `true` | Renders and hit-tests wrapped `±360°` world copies when visible. |
 | `padding` | `number` | `0.1` | Viewport overdraw padding fraction for pan hysteresis. |

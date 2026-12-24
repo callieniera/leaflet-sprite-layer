@@ -71,6 +71,7 @@ export class DomFallbackRenderer<TData = unknown> {
   readonly #group: L.LayerGroup;
   readonly #pane: string;
   readonly #interactive: boolean;
+  readonly #stopPropagationOnHit: boolean;
   readonly #callbacks: DomFallbackCallbacks<TData>;
   readonly #states = new Map<string, MarkerState<TData>>();
   #mountQueue: string[] = [];
@@ -84,9 +85,11 @@ export class DomFallbackRenderer<TData = unknown> {
     pane: string,
     interactive: boolean,
     callbacks: DomFallbackCallbacks<TData>,
+    stopPropagationOnHit = true,
   ) {
     this.#pane = pane;
     this.#interactive = interactive;
+    this.#stopPropagationOnHit = stopPropagationOnHit;
     this.#callbacks = callbacks;
     this.#group = new LeafletLayerGroup().addTo(map);
   }
@@ -170,13 +173,19 @@ export class DomFallbackRenderer<TData = unknown> {
         continue;
       }
 
-      const marker = new LeafletMarker([entry.lat, entry.lng], {
+      const markerOptions: L.MarkerOptions & {
+        readonly bubblingMouseEvents?: boolean;
+        readonly bubblingPointerEvents?: boolean;
+      } = {
         icon: this.#createIcon(entry),
         pane: this.#pane,
         interactive: this.#interactive,
         opacity: entry.opacity,
         zIndexOffset: entry.zIndexOffset,
-      });
+        bubblingMouseEvents: !this.#stopPropagationOnHit,
+        bubblingPointerEvents: !this.#stopPropagationOnHit,
+      };
+      const marker = new LeafletMarker([entry.lat, entry.lng], markerOptions);
 
       const state: MarkerState<TData> = {
         marker,

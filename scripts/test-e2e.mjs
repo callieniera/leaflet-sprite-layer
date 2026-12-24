@@ -15,6 +15,9 @@ const entryPath = path.join(workDir, "e2e-entry.js");
 const bundlePath = path.join(workDir, "e2e-bundle.js");
 const distIndex = path.resolve("dist/index.js");
 const leafletCssPath = path.resolve("node_modules/leaflet/dist/leaflet.css");
+const leafletV1EntryPath = path.resolve("node_modules/leaflet-v1/dist/leaflet-src.esm.js");
+const leafletV1CssPath = path.resolve("node_modules/leaflet-v1/dist/leaflet.css");
+const bundleV1Path = path.join(workDir, "e2e-bundle-v1.js");
 
 try {
   fs.writeFileSync(
@@ -37,28 +40,50 @@ try {
     nodePaths: [path.resolve("node_modules")],
   });
 
+  await build({
+    entryPoints: [entryPath],
+    bundle: true,
+    format: "iife",
+    platform: "browser",
+    outfile: bundleV1Path,
+    nodePaths: [path.resolve("node_modules")],
+    plugins: [
+      {
+        name: "alias-leaflet-v1",
+        setup(b) {
+          b.onResolve({ filter: /^leaflet$/ }, () => ({ path: leafletV1EntryPath }));
+        },
+      },
+    ],
+  });
+
   const bundleJs = fs.readFileSync(bundlePath, "utf8");
   const leafletCss = fs.readFileSync(leafletCssPath, "utf8");
+  const bundleV1Js = fs.readFileSync(bundleV1Path, "utf8");
+  const leafletV1Css = fs.readFileSync(leafletV1CssPath, "utf8");
 
-  const html = `<!DOCTYPE html>
+  const makeHtml = (css, js) => `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <style>${leafletCss}</style>
+  <style>${css}</style>
   <style>
     html, body, #map { margin: 0; padding: 0; width: 640px; height: 480px; }
   </style>
 </head>
 <body>
   <div id="map"></div>
-  <script>${bundleJs}</script>
+  <script>${js}</script>
 </body>
 </html>`;
+
+  const html = makeHtml(leafletCss, bundleJs);
+  const htmlV1 = makeHtml(leafletV1Css, bundleV1Js);
 
   for (const browserName of browserNames) {
     const launcher = BROWSER_MAP[browserName];
     assert.ok(launcher, `Unknown browser in E2E_BROWSERS: ${browserName}`);
-    console.log(`\n[test:e2e] Running 13 checks on ${browserName}...`);
+    console.log(`\n[test:e2e] Running 14 checks on ${browserName}...`);
     const browser = await launcher.launch({ headless: true });
     try {
     // 1. DPR 1, 2, 3 backing-store parity + Canvas vs DOM collision parity
@@ -921,7 +946,478 @@ try {
     }
     console.log("  [13/13] Mobile touch/tap picking & zoom transition resilience: PASS");
 
-    console.log(`test:e2e PASS (${browserName}) — all 13 checks passed with 0 errors`);
+    // 14. Interactive pointer-event matrix (Leaflet 2.0.0-beta.6 & Leaflet 1.8.0, Canvas & DOM)
+    for (const variant of [
+      { label: "leaflet@2.0.0-beta.6", pageHtml: html, isV2: true },
+      { label: "leaflet@1.8.0", pageHtml: htmlV1, isV2: false },
+    ]) {
+      const context = await browser.newContext({ viewport: { width: 640, height: 480 } });
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (err) => errors.push(err.message));
+      await page.setContent(variant.pageHtml, { waitUntil: "domcontentloaded" });
+
+      const waitRafs = () =>
+        page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+      // Helper to set up a clean map scene with underlying Marker, SVG CircleMarker, Canvas CircleMarker
+      const setupScene = async ({ renderer, stopPropagationOnHit }) => {
+        return page.evaluate(
+          ({ renderer: r, stopPropagationOnHit: stopProp, isV2 }) => {
+            if (window.__MATRIX_MAP__) {
+              window.__MATRIX_MAP__.remove();
+              window.__MATRIX_MAP__ = null;
+            }
+            const mapEl = document.getElementById("map");
+            mapEl.innerHTML = "";
+            const { L, createSpriteLayer } = window.__TEST_ENV__;
+            const MapCtor = L.LeafletMap || L.Map;
+            const map = new MapCtor("map", { center: [0, 0], zoom: 4, zoomAnimation: false });
+            window.__MATRIX_MAP__ = map;
+
+            const log = {
+              spriteClick: [],
+              spriteHover: [],
+              spriteOut: [],
+              markerClick: 0,
+              markerHover: 0,
+              svgClick: 0,
+              svgHover: 0,
+              canvasClick: 0,
+              canvasHover: 0,
+              mapClick: 0,
+              controlClick: 0,
+            };
+            window.__MATRIX_LOG__ = log;
+
+            map.on("click", () => {
+              log.mapClick += 1;
+            });
+
+            const hoverEv = isV2 ? "pointerover" : "mouseover";
+
+            // Underlying Marker (DivIcon)
+            const markerLatLng = [0, -12];
+            const marker = new L.Marker(markerLatLng, {
+              icon: new L.DivIcon({
+                className: "test-underlying-marker",
+                html: `<div style="width:28px;height:28px;background:#0ea5e9;border-radius:4px;"></div>`,
+                iconSize: [28, 28],
+                iconAnchor: [14, 14],
+              }),
+              bubblingMouseEvents: true,
+              bubblingPointerEvents: true,
+            }).addTo(map);
+            marker.on("click", () => {
+              log.markerClick += 1;
+            });
+            marker.on(hoverEv, () => {
+              log.markerHover += 1;
+            });
+
+            // Underlying SVG CircleMarker
+            const svgRenderer = new L.SVG();
+            const svgLatLng = [0, 0];
+            const svgCircle = new L.CircleMarker(svgLatLng, {
+              renderer: svgRenderer,
+              radius: 16,
+              color: "#16a34a",
+              fillColor: "#16a34a",
+              fillOpacity: 0.8,
+              bubblingMouseEvents: true,
+              bubblingPointerEvents: true,
+            }).addTo(map);
+            svgCircle.on("click", () => {
+              log.svgClick += 1;
+            });
+            svgCircle.on(hoverEv, () => {
+              log.svgHover += 1;
+            });
+
+            // Underlying Canvas CircleMarker
+            const canvasRenderer = new L.Canvas();
+            const canvasLatLng = [0, 12];
+            const canvasCircle = new L.CircleMarker(canvasLatLng, {
+              renderer: canvasRenderer,
+              radius: 16,
+              color: "#f59e0b",
+              fillColor: "#f59e0b",
+              fillOpacity: 0.8,
+              bubblingMouseEvents: true,
+              bubblingPointerEvents: true,
+            }).addTo(map);
+            canvasCircle.on("click", () => {
+              log.canvasClick += 1;
+            });
+            canvasCircle.on(hoverEv, () => {
+              log.canvasHover += 1;
+            });
+
+            // SpriteLayer above underlying layers
+            const layerOpts = { renderer: r, interactive: true, zIndex: 300 };
+            if (stopProp !== undefined) {
+              layerOpts.stopPropagationOnHit = stopProp;
+            }
+            const layer = createSpriteLayer(layerOpts).addTo(map);
+            window.__MATRIX_LAYER__ = layer;
+
+            layer.on("spriteclick", (ev) => log.spriteClick.push(ev.item.key));
+            layer.on("spritehover", (ev) => log.spriteHover.push(ev.item.key));
+            layer.on("spriteout", (ev) => log.spriteOut.push(ev.item.key));
+
+            const dotSpec = (key, color) => ({
+              key,
+              width: 28,
+              height: 28,
+              draw: (ctx) => {
+                ctx.fillStyle = color;
+                ctx.beginPath();
+                ctx.arc(14, 14, 12, 0, Math.PI * 2);
+                ctx.fill();
+              },
+            });
+
+            // Sprite placed at [10, 0] (isolated for control/popup/drag tests)
+            // Sprites overlapping underlying layers only when requested later
+            layer.setItems([
+              { key: "isolated", lat: 10, lng: 0, hitRadius: 16, zIndex: 500, source: { kind: "spec", spec: dotSpec("iso", "#e11d48") } },
+            ]);
+
+            const canvasEl = map.getPanes().overlayPane.querySelector("canvas.leaflet-sprite-layer-canvas");
+            const markerPt = map.latLngToContainerPoint(markerLatLng);
+            const svgPt = map.latLngToContainerPoint(svgLatLng);
+            const canvasPt = map.latLngToContainerPoint(canvasLatLng);
+            const isolatedPt = map.latLngToContainerPoint([10, 0]);
+
+            return {
+              canvasPointerEvents: canvasEl ? canvasEl.style.pointerEvents : null,
+              markerPt: { x: markerPt.x, y: markerPt.y },
+              svgPt: { x: svgPt.x, y: svgPt.y },
+              canvasPt: { x: canvasPt.x, y: canvasPt.y },
+              isolatedPt: { x: isolatedPt.x, y: isolatedPt.y },
+              markerLatLng,
+              svgLatLng,
+              canvasLatLng,
+            };
+          },
+          { renderer, stopPropagationOnHit, isV2: variant.isV2 },
+        );
+      };
+
+      const resetLog = () =>
+        page.evaluate(() => {
+          const l = window.__MATRIX_LOG__;
+          l.spriteClick.length = 0;
+          l.spriteHover.length = 0;
+          l.spriteOut.length = 0;
+          l.markerClick = 0;
+          l.markerHover = 0;
+          l.svgClick = 0;
+          l.svgHover = 0;
+          l.canvasClick = 0;
+          l.canvasHover = 0;
+          l.mapClick = 0;
+          l.controlClick = 0;
+        });
+      const getLog = () => page.evaluate(() => JSON.parse(JSON.stringify(window.__MATRIX_LOG__)));
+
+      // --- Canvas Case 1: pass-through over Marker, SVG, Canvas through empty sprite space ---
+      const c1 = await setupScene({ renderer: "canvas", stopPropagationOnHit: undefined });
+      assert.equal(c1.canvasPointerEvents, "none", `${variant.label} Canvas pointer-events must be none even when interactive`);
+      await resetLog();
+      await page.mouse.move(c1.markerPt.x, c1.markerPt.y);
+      await waitRafs();
+      await page.mouse.click(c1.markerPt.x, c1.markerPt.y);
+      await page.mouse.move(c1.svgPt.x, c1.svgPt.y);
+      await waitRafs();
+      await page.mouse.click(c1.svgPt.x, c1.svgPt.y);
+      await page.mouse.move(c1.canvasPt.x, c1.canvasPt.y);
+      await waitRafs();
+      await page.mouse.click(c1.canvasPt.x, c1.canvasPt.y);
+      await waitRafs();
+      const l1 = await getLog();
+      assert.equal(l1.markerClick, 1, `${variant.label} Case 1: underlying Marker click must pass through`);
+      assert.ok(l1.markerHover >= 1, `${variant.label} Case 1: underlying Marker hover must pass through`);
+      assert.equal(l1.svgClick, 1, `${variant.label} Case 1: underlying SVG CircleMarker click must pass through`);
+      assert.ok(l1.svgHover >= 1, `${variant.label} Case 1: underlying SVG CircleMarker hover must pass through`);
+      assert.equal(l1.canvasClick, 1, `${variant.label} Case 1: underlying Canvas CircleMarker click must pass through`);
+      assert.ok(l1.canvasHover >= 1, `${variant.label} Case 1: underlying Canvas CircleMarker hover must pass through`);
+      assert.equal(l1.spriteClick.length, 0, `${variant.label} Case 1: empty space must not fire spriteclick`);
+
+      // --- Canvas Case 2a: overlap with default stopPropagationOnHit: true ---
+      await page.evaluate(() => {
+        const layer = window.__MATRIX_LAYER__;
+        const dotSpec = (key, color) => ({
+          key,
+          width: 28,
+          height: 28,
+          draw: (ctx) => {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(14, 14, 12, 0, Math.PI * 2);
+            ctx.fill();
+          },
+        });
+        layer.setItems([
+          { key: "ov-marker", lat: 0, lng: -12, hitRadius: 16, source: { kind: "spec", spec: dotSpec("om", "#e11d48") } },
+          { key: "ov-svg", lat: 0, lng: 0, hitRadius: 16, source: { kind: "spec", spec: dotSpec("os", "#e11d48") } },
+          { key: "ov-canvas", lat: 0, lng: 12, hitRadius: 16, source: { kind: "spec", spec: dotSpec("oc", "#e11d48") } },
+        ]);
+      });
+      await resetLog();
+      await page.mouse.click(c1.markerPt.x, c1.markerPt.y);
+      await page.mouse.click(c1.svgPt.x, c1.svgPt.y);
+      await page.mouse.click(c1.canvasPt.x, c1.canvasPt.y);
+      const l2a = await getLog();
+      assert.deepEqual(l2a.spriteClick, ["ov-marker", "ov-svg", "ov-canvas"], `${variant.label} Case 2a: all 3 overlapping sprites fire`);
+      assert.equal(l2a.markerClick, 0, `${variant.label} Case 2a: stopPropagationOnHit=true suppresses Marker`);
+      assert.equal(l2a.svgClick, 0, `${variant.label} Case 2a: stopPropagationOnHit=true suppresses SVG`);
+      assert.equal(l2a.canvasClick, 0, `${variant.label} Case 2a: stopPropagationOnHit=true suppresses Canvas`);
+      assert.equal(l2a.mapClick, 0, `${variant.label} Case 2a: stopPropagationOnHit=true suppresses map:click`);
+
+      // --- Canvas Case 2b: overlap with stopPropagationOnHit: false ---
+      const c2b = await setupScene({ renderer: "canvas", stopPropagationOnHit: false });
+      await page.evaluate(() => {
+        const layer = window.__MATRIX_LAYER__;
+        const dotSpec = (key, color) => ({
+          key,
+          width: 28,
+          height: 28,
+          draw: (ctx) => {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(14, 14, 12, 0, Math.PI * 2);
+            ctx.fill();
+          },
+        });
+        layer.setItems([
+          { key: "ov-marker", lat: 0, lng: -12, hitRadius: 16, source: { kind: "spec", spec: dotSpec("om2", "#9333ea") } },
+          { key: "ov-svg", lat: 0, lng: 0, hitRadius: 16, source: { kind: "spec", spec: dotSpec("os2", "#9333ea") } },
+          { key: "ov-canvas", lat: 0, lng: 12, hitRadius: 16, source: { kind: "spec", spec: dotSpec("oc2", "#9333ea") } },
+        ]);
+      });
+      await resetLog();
+      await page.mouse.click(c2b.markerPt.x, c2b.markerPt.y);
+      await page.mouse.click(c2b.svgPt.x, c2b.svgPt.y);
+      await page.mouse.click(c2b.canvasPt.x, c2b.canvasPt.y);
+      const l2b = await getLog();
+      assert.deepEqual(l2b.spriteClick, ["ov-marker", "ov-svg", "ov-canvas"], `${variant.label} Case 2b: sprites fire`);
+      assert.equal(l2b.markerClick, 1, `${variant.label} Case 2b: Marker click also fires when stopPropagationOnHit=false`);
+      assert.equal(l2b.svgClick, 1, `${variant.label} Case 2b: SVG click also fires when stopPropagationOnHit=false`);
+      assert.equal(l2b.canvasClick, 1, `${variant.label} Case 2b: Canvas click also fires when stopPropagationOnHit=false`);
+
+      // --- Canvas Case 3: .leaflet-control button and open L.Popup above a sprite ---
+      const c3 = await setupScene({ renderer: "canvas", stopPropagationOnHit: true });
+      await page.mouse.move(c3.isolatedPt.x, c3.isolatedPt.y);
+      await waitRafs();
+      const hoverBeforeCtrl = await page.evaluate(() => ({
+        hoverCount: window.__MATRIX_LOG__.spriteHover.length,
+        hasInteractive: window.__MATRIX_MAP__.getContainer().classList.contains("leaflet-interactive"),
+      }));
+      assert.equal(hoverBeforeCtrl.hoverCount, 1, `${variant.label} Case 3: sprite hovered before control`);
+      assert.equal(hoverBeforeCtrl.hasInteractive, true, `${variant.label} Case 3: container has leaflet-interactive`);
+
+      // Place a .leaflet-control button directly over isolatedPt
+      await page.evaluate(({ x, y }) => {
+        const container = window.__MATRIX_MAP__.getContainer();
+        const ctrlWrap = container.querySelector(".leaflet-top.leaflet-left") || container;
+        const btn = document.createElement("button");
+        btn.id = "test-overlay-ctrl";
+        btn.className = "leaflet-control";
+        btn.textContent = "CTRL";
+        btn.style.cssText = `position:fixed;left:${x - 20}px;top:${y - 20}px;width:40px;height:40px;z-index:9999;pointer-events:auto;`;
+        btn.addEventListener("click", () => {
+          window.__MATRIX_LOG__.controlClick += 1;
+        });
+        ctrlWrap.appendChild(btn);
+      }, c3.isolatedPt);
+      await page.mouse.move(c3.isolatedPt.x + 1, c3.isolatedPt.y + 1);
+      await waitRafs();
+      await page.mouse.click(c3.isolatedPt.x, c3.isolatedPt.y);
+      await waitRafs();
+      const l3ctrl = await getLog();
+      assert.equal(l3ctrl.controlClick, 1, `${variant.label} Case 3: control button click fires`);
+      assert.equal(l3ctrl.spriteClick.length, 0, `${variant.label} Case 3: control button blocks spriteclick`);
+      assert.ok(l3ctrl.spriteOut.includes("isolated"), `${variant.label} Case 3: moving onto control fires spriteout`);
+
+      // Remove control, hover sprite again, then open an L.Popup directly above it
+      await page.evaluate(() => {
+        document.getElementById("test-overlay-ctrl")?.remove();
+      });
+      await resetLog();
+      await page.mouse.move(c3.isolatedPt.x - 40, c3.isolatedPt.y - 40);
+      await waitRafs();
+      await page.mouse.move(c3.isolatedPt.x, c3.isolatedPt.y);
+      await waitRafs();
+      const popupPt = await page.evaluate(() => {
+        const { L } = window.__TEST_ENV__;
+        const map = window.__MATRIX_MAP__;
+        const popup = new L.Popup({ closeButton: false, autoPan: false, offset: [0, 14] })
+          .setLatLng([10, 0])
+          .setContent(`<div id="test-popup-body" style="width:60px;height:36px;cursor:pointer;">POPUP</div>`)
+          .openOn(map);
+        void popup;
+        const rect = document.getElementById("test-popup-body").getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      });
+      await page.mouse.move(popupPt.x, popupPt.y);
+      await waitRafs();
+      await page.mouse.click(popupPt.x, popupPt.y);
+      await waitRafs();
+      const l3popup = await getLog();
+      assert.equal(l3popup.spriteClick.length, 0, `${variant.label} Case 3: popup blocks spriteclick`);
+      assert.ok(l3popup.spriteOut.includes("isolated"), `${variant.label} Case 3: moving onto popup fires spriteout`);
+
+      // --- Canvas Case 4: drag-pan starting on top of a sprite ---
+      const c4 = await setupScene({ renderer: "canvas", stopPropagationOnHit: true });
+      await resetLog();
+      const centerBefore = await page.evaluate(() => {
+        const c = window.__MATRIX_MAP__.getCenter();
+        return { lat: c.lat, lng: c.lng };
+      });
+      await page.mouse.move(c4.isolatedPt.x, c4.isolatedPt.y);
+      await page.mouse.down();
+      await page.mouse.move(c4.isolatedPt.x + 80, c4.isolatedPt.y + 40, { steps: 6 });
+      await page.mouse.up();
+      await waitRafs();
+      const c4After = await page.evaluate(() => {
+        const c = window.__MATRIX_MAP__.getCenter();
+        return {
+          lat: c.lat,
+          lng: c.lng,
+          spriteClick: window.__MATRIX_LOG__.spriteClick.slice(),
+        };
+      });
+      assert.ok(
+        Math.hypot(c4After.lat - centerBefore.lat, c4After.lng - centerBefore.lng) > 0.5,
+        `${variant.label} Case 4: dragging from sprite must pan map`,
+      );
+      assert.equal(c4After.spriteClick.length, 0, `${variant.label} Case 4: drag-pan from sprite must not fire spriteclick`);
+
+      // --- Cursor handoff check (Leaflet 2): sprite -> Canvas CircleMarker preserves leaflet-interactive ---
+      if (variant.isV2) {
+        const ch = await setupScene({ renderer: "canvas", stopPropagationOnHit: true });
+        await page.evaluate(() => {
+          const layer = window.__MATRIX_LAYER__;
+          layer.setItems([
+            {
+              key: "adj-sprite",
+              lat: 0,
+              lng: 12 - 2.5,
+              hitRadius: 12,
+              source: {
+                kind: "spec",
+                spec: {
+                  key: "adj",
+                  width: 24,
+                  height: 24,
+                  draw: (ctx) => {
+                    ctx.fillStyle = "#ec4899";
+                    ctx.fillRect(0, 0, 24, 24);
+                  },
+                },
+              },
+            },
+          ]);
+        });
+        const adjPt = await page.evaluate(() => {
+          const p = window.__MATRIX_MAP__.latLngToContainerPoint([0, 12 - 2.5]);
+          return { x: p.x, y: p.y };
+        });
+        await page.mouse.move(adjPt.x, adjPt.y);
+        await waitRafs();
+        const onSprite = await page.evaluate(() =>
+          window.__MATRIX_MAP__.getContainer().classList.contains("leaflet-interactive"),
+        );
+        assert.equal(onSprite, true, `${variant.label} cursor handoff: interactive on sprite`);
+        await page.mouse.move(ch.canvasPt.x + 6, ch.canvasPt.y);
+        await waitRafs();
+        const onCanvasAfter = await page.evaluate(() => ({
+          hasInteractive: window.__MATRIX_MAP__.getContainer().classList.contains("leaflet-interactive"),
+          hasHoveredCanvasLayer: Boolean(window.__MATRIX_MAP__._hoveredCanvasLayer),
+        }));
+        assert.equal(
+          onCanvasAfter.hasInteractive,
+          true,
+          `${variant.label} cursor handoff: moving from sprite to L.Canvas CircleMarker preserves leaflet-interactive (hovered=${onCanvasAfter.hasHoveredCanvasLayer})`,
+        );
+      }
+
+      // --- Case 5: Parity under renderer: "dom" ---
+      const d1 = await setupScene({ renderer: "dom", stopPropagationOnHit: true });
+      await resetLog();
+      await page.mouse.click(d1.markerPt.x, d1.markerPt.y);
+      await page.mouse.click(d1.svgPt.x, d1.svgPt.y);
+      await page.mouse.click(d1.canvasPt.x, d1.canvasPt.y);
+      const ld1 = await getLog();
+      assert.equal(ld1.markerClick, 1, `${variant.label} DOM Case 1: Marker click passes through`);
+      assert.equal(ld1.svgClick, 1, `${variant.label} DOM Case 1: SVG click passes through`);
+      assert.equal(ld1.canvasClick, 1, `${variant.label} DOM Case 1: Canvas click passes through`);
+
+      // DOM overlap stopPropagationOnHit: true
+      await resetLog();
+      await page.mouse.click(d1.isolatedPt.x, d1.isolatedPt.y);
+      const ld2a = await getLog();
+      assert.deepEqual(ld2a.spriteClick, ["isolated"], `${variant.label} DOM Case 2a: spriteclick fires`);
+      assert.equal(ld2a.mapClick, 0, `${variant.label} DOM Case 2a: stopPropagationOnHit=true suppresses map:click`);
+
+      // DOM overlap stopPropagationOnHit: false
+      const d2b = await setupScene({ renderer: "dom", stopPropagationOnHit: false });
+      await resetLog();
+      await page.mouse.click(d2b.isolatedPt.x, d2b.isolatedPt.y);
+      const ld2b = await getLog();
+      assert.deepEqual(ld2b.spriteClick, ["isolated"], `${variant.label} DOM Case 2b: spriteclick fires`);
+      assert.equal(ld2b.mapClick, 1, `${variant.label} DOM Case 2b: stopPropagationOnHit=false bubbles to map:click`);
+
+      // DOM control & drag-pan
+      const d3 = await setupScene({ renderer: "dom", stopPropagationOnHit: true });
+      await resetLog();
+      await page.evaluate(({ x, y }) => {
+        const container = window.__MATRIX_MAP__.getContainer();
+        const ctrlWrap = container.querySelector(".leaflet-top.leaflet-left") || container;
+        const btn = document.createElement("button");
+        btn.id = "test-dom-overlay-ctrl";
+        btn.className = "leaflet-control";
+        btn.textContent = "CTRL";
+        btn.style.cssText = `position:fixed;left:${x - 20}px;top:${y - 20}px;width:40px;height:40px;z-index:9999;pointer-events:auto;`;
+        btn.addEventListener("click", () => {
+          window.__MATRIX_LOG__.controlClick += 1;
+        });
+        ctrlWrap.appendChild(btn);
+      }, d3.isolatedPt);
+      await page.mouse.click(d3.isolatedPt.x, d3.isolatedPt.y);
+      const ld3 = await getLog();
+      assert.equal(ld3.controlClick, 1, `${variant.label} DOM Case 3: control click fires`);
+      assert.equal(ld3.spriteClick.length, 0, `${variant.label} DOM Case 3: control blocks spriteclick`);
+      await page.evaluate(() => document.getElementById("test-dom-overlay-ctrl")?.remove());
+
+      await resetLog();
+      const dCenterBefore = await page.evaluate(() => {
+        const c = window.__MATRIX_MAP__.getCenter();
+        return { lat: c.lat, lng: c.lng };
+      });
+      await page.mouse.move(d3.isolatedPt.x, d3.isolatedPt.y);
+      await page.mouse.down();
+      await page.mouse.move(d3.isolatedPt.x + 80, d3.isolatedPt.y + 40, { steps: 6 });
+      await page.mouse.up();
+      await waitRafs();
+      const d4After = await page.evaluate(() => {
+        const c = window.__MATRIX_MAP__.getCenter();
+        return { lat: c.lat, lng: c.lng, spriteClick: window.__MATRIX_LOG__.spriteClick.slice() };
+      });
+      assert.ok(
+        Math.hypot(d4After.lat - dCenterBefore.lat, d4After.lng - dCenterBefore.lng) > 0.5,
+        `${variant.label} DOM Case 4: dragging from DOM sprite pans map`,
+      );
+      assert.equal(d4After.spriteClick.length, 0, `${variant.label} DOM Case 4: drag-pan from DOM sprite fires zero spriteclick`);
+
+      await page.evaluate(() => window.__MATRIX_MAP__?.remove());
+      assert.equal(errors.length, 0, `[${browserName} / ${variant.label}] pointer-events matrix pageerror: ${errors.join("; ")}`);
+      await context.close();
+    }
+    console.log("  [14/14] Interactive pointer-event matrix (Leaflet 2.0.0-beta.6 & 1.8.0, Canvas & DOM): PASS");
+
+    console.log(`test:e2e PASS (${browserName}) — all 14 checks passed with 0 errors`);
     } finally {
       await browser.close();
     }

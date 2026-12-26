@@ -1,6 +1,6 @@
 {
   "name": "leaflet-sprite-layer",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "High-performance Canvas2D sprite layer for Leaflet with zero-Leaflet sprite caching, multi-world rendering, hit-testing, and rAF-chunked DOM fallback.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",

@@ -1,5 +1,5 @@
 import type * as L from "leaflet";
-import { LEAFLET_EPSG3857, LeafletDomUtil, LeafletLayer, LeafletUtil, eventToContainerPoint, toLeafletPoint } from "./leaflet-compat.js";
+import { LEAFLET_EPSG3857, LeafletDomUtil, LeafletLayer, LeafletPoint, LeafletUtil, eventToContainerPoint, toLeafletPoint } from "./leaflet-compat.js";
 import { SpriteCanvasCache } from "../sprites/cache.js";
 import type { SpriteSource } from "../sprites/types.js";
 import { DomFallbackRenderer, type DomRenderEntry } from "./dom-fallback.js";
@@ -99,6 +99,8 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
   #lastRedrawOrigin: L.Point | null = null;
   #lastRedrawSize: L.Point | null = null;
   #lastRedrawZoom: number | null = null;
+  #lastRedrawPadX = 0;
+  #lastRedrawPadY = 0;
   #renderedCenter: L.LatLng | null = null;
   #renderedZoom: number | null = null;
   #hoveredKey: string | null = null;
@@ -174,6 +176,10 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     this.#lastRedrawOrigin = null;
     this.#lastRedrawSize = null;
     this.#lastRedrawZoom = null;
+    this.#lastRedrawPadX = 0;
+    this.#lastRedrawPadY = 0;
+    this.#lastRedrawPadX = 0;
+    this.#lastRedrawPadY = 0;
 
     if (this.options.spriteCache !== undefined) {
       this.#cache = this.options.spriteCache;
@@ -218,8 +224,10 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
       map.on("move", this.#onMove, this);
       map.on("moveend", this.#onMoveEnd, this);
       map.on("resize", this.#onResize, this);
+      map.on("zoom", this.#onZoom, this);
       map.on("zoomanim", this.#onZoomAnim, this);
       map.on("zoomend", this.#onZoomEnd, this);
+      map.on("viewreset", this.#onViewReset, this);
 
       if (interactive) {
         this.#clickCapture = stopPropagationOnHit;
@@ -257,6 +265,7 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
       );
       map.on("moveend", this.#onMoveEnd, this);
       map.on("zoomend", this.#onZoomEnd, this);
+      map.on("viewreset", this.#onViewReset, this);
     }
 
     this.redraw();
@@ -279,8 +288,10 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     map.off("move", this.#onMove, this);
     map.off("moveend", this.#onMoveEnd, this);
     map.off("resize", this.#onResize, this);
+    map.off("zoom", this.#onZoom, this);
     map.off("zoomanim", this.#onZoomAnim, this);
     map.off("zoomend", this.#onZoomEnd, this);
+    map.off("viewreset", this.#onViewReset, this);
 
     const container = map.getContainer();
     container.removeEventListener("pointerdown", this.#onPointerDown, true);
@@ -485,7 +496,7 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     const size = map.getSize();
     const zoom = map.getZoom();
     const dpr = cache.resolveDpr();
-    const paddingRatio = this.options.padding ?? DEFAULT_PADDING;
+    const paddingRatio = this.#resolvePaddingRatio();
     const padX = Math.round(size.x * paddingRatio);
     const padY = Math.round(size.y * paddingRatio);
 
@@ -650,11 +661,13 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     this.#lastRedrawOrigin = topLeft;
     this.#lastRedrawSize = size;
     this.#lastRedrawZoom = zoom;
+    this.#lastRedrawPadX = padX;
+    this.#lastRedrawPadY = padY;
     this.#renderedCenter = map.getCenter();
     this.#renderedZoom = zoom;
 
     if (this.#mode === "canvas") {
-      this.#renderCanvas(topLeft, cache, size, dpr, visibleIndices);
+      this.#renderCanvas(topLeft, cache, size, padX, padY, dpr, visibleIndices);
     } else {
       this.#renderDom(cache, dpr, visibleIndices);
     }
@@ -670,6 +683,8 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     topLeft: L.Point,
     cache: SpriteCanvasCache,
     size: L.Point,
+    padX: number,
+    padY: number,
     dpr: number,
     visibleIndices: readonly number[],
   ): void {
@@ -677,22 +692,26 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     const ctx = this.#ctx;
     if (canvas === null || ctx === null) return;
 
-    const pixelW = Math.max(1, Math.round(size.x * dpr));
-    const pixelH = Math.max(1, Math.round(size.y * dpr));
+    const canvasW = size.x + padX * 2;
+    const canvasH = size.y + padY * 2;
+    const pixelW = Math.max(1, Math.round(canvasW * dpr));
+    const pixelH = Math.max(1, Math.round(canvasH * dpr));
 
     // Reuse backing buffer when pixel dimensions have not changed
     if (canvas.width !== pixelW || canvas.height !== pixelH) {
       canvas.width = pixelW;
       canvas.height = pixelH;
-      canvas.style.width = `${size.x}px`;
-      canvas.style.height = `${size.y}px`;
+      canvas.style.width = `${canvasW}px`;
+      canvas.style.height = `${canvasH}px`;
     }
 
-    LeafletDomUtil.setPosition(canvas, topLeft);
-    canvas.style.transform = `translate3d(${topLeft.x}px, ${topLeft.y}px, 0)`;
+    const canvasTopLeft = new LeafletPoint(topLeft.x - padX, topLeft.y - padY);
+    LeafletDomUtil.setPosition(canvas, canvasTopLeft);
+    canvas.style.transform = `translate3d(${canvasTopLeft.x}px, ${canvasTopLeft.y}px, 0)`;
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, size.x, size.y);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pixelW, pixelH);
+    ctx.setTransform(dpr, 0, 0, dpr, padX * dpr, padY * dpr);
 
     const interactive = this.options.interactive !== false;
     if (interactive) {
@@ -851,23 +870,75 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     });
   }
 
+  #resolvePaddingRatio(): number {
+    const raw = this.options.padding ?? DEFAULT_PADDING;
+    return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_PADDING;
+  }
+
+  #hasZoomAnimClass(map: L.Map): boolean {
+    if (typeof map.getPane !== "function") return false;
+    const mapPane = map.getPane("mapPane");
+    return mapPane !== undefined && mapPane.classList.contains("leaflet-zoom-anim");
+  }
+
+  #isMapZoomAnimSettled(map: L.Map): boolean {
+    const internalAnimating = (map as unknown as { _animatingZoom?: boolean })._animatingZoom;
+    return internalAnimating === false && !this.#hasZoomAnimClass(map);
+  }
+
+  #updateTransform(center: L.LatLng, zoom: number): void {
+    const map = this.#mapRef;
+    const canvas = this.#canvas;
+    if (map === null || canvas === null) return;
+
+    const baseCenter = this.#renderedCenter ?? map.getCenter();
+    const baseZoom = this.#renderedZoom ?? map.getZoom();
+    const scale = map.getZoomScale(zoom, baseZoom);
+    const size = map.getSize();
+    const viewHalf = new LeafletPoint(
+      size.x / 2 + this.#lastRedrawPadX,
+      size.y / 2 + this.#lastRedrawPadY,
+    );
+    const currentCenterPoint = map.project(baseCenter, zoom);
+    const newPixelOrigin = map
+      .project(center, zoom)
+      .subtract(size.divideBy(2))
+      .subtract(map.containerPointToLayerPoint([0, 0]))
+      .round();
+    const topLeftOffset = viewHalf
+      .multiplyBy(-scale)
+      .add(currentCenterPoint)
+      .subtract(newPixelOrigin);
+
+    canvas.style.transformOrigin = "0 0";
+    canvas.style.transform = `translate3d(${topLeftOffset.x}px, ${topLeftOffset.y}px, 0) scale(${scale})`;
+  }
+
   readonly #onMove = (): void => {
     const map = this.#mapRef;
-    if (map === null || this.#animatingZoom || this.#mode !== "canvas") return;
-    if (
-      this.#lastRedrawOrigin === null ||
-      this.#lastRedrawSize === null ||
-      this.#lastRedrawZoom !== map.getZoom()
-    ) {
+    if (map === null || this.#mode !== "canvas") return;
+    if (this.#animatingZoom) {
+      if (this.#isMapZoomAnimSettled(map)) {
+        this.#animatingZoom = false;
+      } else {
+        return;
+      }
+    }
+    if (this.#lastRedrawOrigin === null || this.#lastRedrawSize === null) {
       this.redraw();
       return;
     }
+    if (this.#lastRedrawZoom !== map.getZoom()) {
+      // Continuous zoom (pinch / flyTo): keep canvas GPU-scaled until moveend/zoomend
+      this.#updateTransform(map.getCenter(), map.getZoom());
+      return;
+    }
 
-    // Pan hysteresis: skip redraw while viewport stays inside padding margin
+    // Pan hysteresis: skip redraw while viewport stays inside overscan padding margin
     const currentOrigin = map.containerPointToLayerPoint([0, 0]);
     const dx = Math.abs(currentOrigin.x - this.#lastRedrawOrigin.x);
     const dy = Math.abs(currentOrigin.y - this.#lastRedrawOrigin.y);
-    const paddingRatio = this.options.padding ?? DEFAULT_PADDING;
+    const paddingRatio = this.#resolvePaddingRatio();
     const maxDx = this.#lastRedrawSize.x * paddingRatio;
     const maxDy = this.#lastRedrawSize.y * paddingRatio;
 
@@ -877,12 +948,28 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
   };
 
   readonly #onMoveEnd = (): void => {
-    if (this.#animatingZoom) return;
+    const map = this.#mapRef;
+    if (map === null) return;
+    if (this.#animatingZoom) {
+      if (this.#isMapZoomAnimSettled(map)) {
+        this.#animatingZoom = false;
+      } else {
+        return;
+      }
+    }
     this.redraw();
   };
 
   readonly #onResize = (): void => {
-    if (this.#animatingZoom) return;
+    const map = this.#mapRef;
+    if (map === null) return;
+    if (this.#animatingZoom) {
+      if (this.#isMapZoomAnimSettled(map)) {
+        this.#animatingZoom = false;
+      } else {
+        return;
+      }
+    }
     this.redraw();
   };
 
@@ -927,33 +1014,39 @@ export class SpriteLayer<TData = unknown> extends LeafletLayer {
     }
   }
 
+  readonly #onZoom = (): void => {
+    const map = this.#mapRef;
+    if (map === null || this.#mode !== "canvas") return;
+    this.#updateTransform(map.getCenter(), map.getZoom());
+  };
+
   readonly #onZoomAnim = (ev: L.ZoomAnimEvent): void => {
     const map = this.#mapRef;
-    const canvas = this.#canvas;
-    if (map === null || canvas === null) return;
+    if (map === null || this.#canvas === null) return;
 
-    this.#animatingZoom = true;
-    const baseCenter = this.#renderedCenter ?? map.getCenter();
+    // Leaflet's internal _proxy zoomanim listener is registered during Map init (before layers).
+    // On a canceled/no-op zoom where _proxy's transform is unchanged, Leaflet synchronously calls
+    // _onZoomTransitionEnd() BEFORE this listener runs, leaving map._animatingZoom === false and
+    // .leaflet-zoom-anim removed. Do not enter #animatingZoom in that already-settled state.
+    if (this.#isMapZoomAnimSettled(map)) {
+      this.#animatingZoom = false;
+      this.redraw();
+      return;
+    }
+
     const baseZoom = this.#renderedZoom ?? map.getZoom();
-    const scale = map.getZoomScale(ev.zoom, baseZoom);
-    const size = map.getSize();
-    const viewHalf = size.divideBy(2);
-    const currentCenterPoint = map.project(baseCenter, ev.zoom);
-    const newPixelOrigin = map
-      .project(ev.center, ev.zoom)
-      .subtract(viewHalf)
-      .subtract(map.containerPointToLayerPoint([0, 0]))
-      .round();
-    const topLeftOffset = viewHalf
-      .multiplyBy(-scale)
-      .add(currentCenterPoint)
-      .subtract(newPixelOrigin);
-
-    canvas.style.transformOrigin = "0 0";
-    canvas.style.transform = `translate3d(${topLeftOffset.x}px, ${topLeftOffset.y}px, 0) scale(${scale})`;
+    const internalAnimating = (map as unknown as { _animatingZoom?: boolean })._animatingZoom;
+    const paneAnimating = this.#hasZoomAnimClass(map);
+    this.#animatingZoom = paneAnimating || internalAnimating === true || ev.zoom !== baseZoom;
+    this.#updateTransform(ev.center, ev.zoom);
   };
 
   readonly #onZoomEnd = (): void => {
+    this.#animatingZoom = false;
+    this.redraw();
+  };
+
+  readonly #onViewReset = (): void => {
     this.#animatingZoom = false;
     this.redraw();
   };

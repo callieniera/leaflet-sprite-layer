@@ -83,7 +83,7 @@ try {
   for (const browserName of browserNames) {
     const launcher = BROWSER_MAP[browserName];
     assert.ok(launcher, `Unknown browser in E2E_BROWSERS: ${browserName}`);
-    console.log(`\n[test:e2e] Running 14 checks on ${browserName}...`);
+    console.log(`\n[test:e2e] Running 15 checks on ${browserName}...`);
     const browser = await launcher.launch({ headless: true });
     try {
     // 1. DPR 1, 2, 3 backing-store parity + Canvas vs DOM collision parity
@@ -134,8 +134,11 @@ try {
 
         const ctx = canvas.getContext("2d");
         const dprUsed = window.devicePixelRatio;
-        const winnerPixel = Array.from(ctx.getImageData(Math.round(winnerPt.x * dprUsed), Math.round(winnerPt.y * dprUsed), 1, 1).data);
-        const freePixel = Array.from(ctx.getImageData(Math.round(freePt.x * dprUsed), Math.round(freePt.y * dprUsed), 1, 1).data);
+        const size = map.getSize();
+        const padX = Math.round(size.x * 0.15);
+        const padY = Math.round(size.y * 0.15);
+        const winnerPixel = Array.from(ctx.getImageData(Math.round((winnerPt.x + padX) * dprUsed), Math.round((winnerPt.y + padY) * dprUsed), 1, 1).data);
+        const freePixel = Array.from(ctx.getImageData(Math.round((freePt.x + padX) * dprUsed), Math.round((freePt.y + padY) * dprUsed), 1, 1).data);
         const winnerPick = canvasLayer.pick(winnerPt);
         const freePick = canvasLayer.pick(freePt);
 
@@ -212,8 +215,11 @@ try {
         const canvas = map.getPanes().overlayPane.querySelector("canvas.leaflet-sprite-layer-canvas");
         const topLeftBefore = map.containerPointToLayerPoint([0, 0]);
         const size = map.getSize();
+        const padX = Math.round(size.x * 0.15);
+        const padY = Math.round(size.y * 0.15);
+        const canvasTopLeftBefore = new L.Point(topLeftBefore.x - padX, topLeftBefore.y - padY);
 
-        // Identity zoomanim: offset must match topLeft (within ±1 px) and scale === 1
+        // Identity zoomanim: offset must match overscanned canvas topLeft (within ±1 px) and scale === 1
         map.fire("zoomanim", { center: map.getCenter(), zoom: map.getZoom(), noUpdate: false });
         const transformIdentity = canvas.style.transform;
 
@@ -223,8 +229,8 @@ try {
         const transformDuringAnim = canvas.style.transform;
         const countDuringAnim = layer.redrawCount;
         const expectedScale = map.getZoomScale(4.5, 3.25);
-        const expectedOffset = size
-          .divideBy(2)
+        const viewHalf = new L.Point(size.x / 2 + padX, size.y / 2 + padY);
+        const expectedOffset = viewHalf
           .multiplyBy(-expectedScale)
           .add(map.project(map.getCenter(), 4.5))
           .subtract(
@@ -249,7 +255,7 @@ try {
         layer.remove();
         map.remove();
         return {
-          topLeftBefore: { x: topLeftBefore.x, y: topLeftBefore.y },
+          topLeftBefore: { x: canvasTopLeftBefore.x, y: canvasTopLeftBefore.y },
           transformIdentity,
           expectedScale,
           expectedOffset: { x: expectedOffset.x, y: expectedOffset.y },
@@ -675,9 +681,12 @@ try {
 
         const canvas = map.getPanes().overlayPane.querySelector("canvas.leaflet-sprite-layer-canvas");
         const ctx = canvas.getContext("2d");
+        const mapSize = map.getSize();
+        const padX = Math.round(mapSize.x * 0.15);
+        const padY = Math.round(mapSize.y * 0.15);
         const wrappedPt = map.latLngToContainerPoint([0, 185]);
         const wrappedPixel = Array.from(
-          ctx.getImageData(Math.round(wrappedPt.x), Math.round(wrappedPt.y), 1, 1).data,
+          ctx.getImageData(Math.round(wrappedPt.x + padX), Math.round(wrappedPt.y + padY), 1, 1).data,
         );
         const wrappedPick = layer.pick(wrappedPt);
         layer.remove();
@@ -708,9 +717,12 @@ try {
         ]);
         const simpleCanvas = simpleMap.getPanes().overlayPane.querySelector("canvas.leaflet-sprite-layer-canvas");
         const simpleCtx = simpleCanvas.getContext("2d");
+        const simpleSize = simpleMap.getSize();
+        const simplePadX = Math.round(simpleSize.x * 0.15);
+        const simplePadY = Math.round(simpleSize.y * 0.15);
         const simplePt = simpleMap.latLngToContainerPoint([120, 140]);
         const simplePixel = Array.from(
-          simpleCtx.getImageData(Math.round(simplePt.x), Math.round(simplePt.y), 1, 1).data,
+          simpleCtx.getImageData(Math.round(simplePt.x + simplePadX), Math.round(simplePt.y + simplePadY), 1, 1).data,
         );
         const simplePick = simpleLayer.pick(simplePt);
         simpleLayer.remove();
@@ -770,8 +782,11 @@ try {
         await new Promise((r) => setTimeout(r, 100));
         const canvas = map.getPanes().overlayPane.querySelector("canvas.leaflet-sprite-layer-canvas");
         const ctx = canvas.getContext("2d");
+        const size = map.getSize();
+        const padX = Math.round(size.x * 0.15);
+        const padY = Math.round(size.y * 0.15);
         const pt = map.latLngToContainerPoint([0, 0]);
-        const px = Array.from(ctx.getImageData(Math.round(pt.x), Math.round(pt.y), 1, 1).data);
+        const px = Array.from(ctx.getImageData(Math.round(pt.x + padX), Math.round(pt.y + padY), 1, 1).data);
 
         // Race slow in-flight load against remove()
         layer.setItems([
@@ -1417,7 +1432,165 @@ try {
     }
     console.log("  [14/14] Interactive pointer-event matrix (Leaflet 2.0.0-beta.6 & 1.8.0, Canvas & DOM): PASS");
 
-    console.log(`test:e2e PASS (${browserName}) — all 14 checks passed with 0 errors`);
+    // 15. Zoom-cancel _proxy race, continuous pinch-zoom GPU scaling, viewreset recovery & overscan padding (L2 & L1)
+    for (const variant of [
+      { label: "Leaflet 2.0.0-beta.6", pageHtml: html, isV2: true },
+      { label: "Leaflet 1.8.0", pageHtml: htmlV1, isV2: false },
+    ]) {
+      const context = await browser.newContext({ viewport: { width: 640, height: 480 } });
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (err) => errors.push(err.message));
+      await page.setContent(variant.pageHtml, { waitUntil: "domcontentloaded" });
+
+      const res = await page.evaluate(() => {
+        const { L, createSpriteLayer } = window.__TEST_ENV__;
+        const MapCtor = L.LeafletMap || L.Map;
+        const map = new MapCtor("map", { center: [0, 0], zoom: 5, zoomAnimation: true, zoomSnap: 0.25 });
+        const layer = createSpriteLayer({ renderer: "canvas", padding: 0.15 }).addTo(map);
+
+        const dotSpec = (key, color) => ({
+          key,
+          width: 24,
+          height: 24,
+          draw: (ctx) => {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(12, 12, 10, 0, Math.PI * 2);
+            ctx.fill();
+          },
+        });
+
+        // Place one sprite at center and one sprite 24px outside right viewport edge (inside 15% = 96px overscan)
+        const size = map.getSize();
+        const padX = Math.round(size.x * 0.15);
+        const padY = Math.round(size.y * 0.15);
+        const overscanLatLng = map.containerPointToLatLng([size.x + 24, size.y / 2]);
+
+        layer.setItems([
+          { key: "center", lat: 0, lng: 0, hitRadius: 12, source: { kind: "spec", spec: dotSpec("z-red", "#dc2626") } },
+          { key: "overscan", lat: overscanLatLng.lat, lng: overscanLatLng.lng, hitRadius: 12, source: { kind: "spec", spec: dotSpec("z-blue", "#2563eb") } },
+        ]);
+
+        const canvas = map.getPanes().overlayPane.querySelector("canvas.leaflet-sprite-layer-canvas");
+        const ctx = canvas.getContext("2d");
+
+        // D. Overscan padding check: canvas is sized (size + 2*pad) and off-screen sprite is rendered into margin
+        const cssW = parseFloat(canvas.style.width);
+        const cssH = parseFloat(canvas.style.height);
+        const overscanPt = map.latLngToContainerPoint(overscanLatLng);
+        const overscanPx = Array.from(
+          ctx.getImageData(Math.round(overscanPt.x + padX), Math.round(overscanPt.y + padY), 1, 1).data,
+        );
+
+        // Small pan within overscan margin should NOT trigger redraw on `move`
+        const countBeforeSmallPan = layer.redrawCount;
+        map._rawPanBy(new L.Point(30, 0));
+        map.fire("move");
+        const countAfterSmallPanMove = layer.redrawCount;
+        map._rawPanBy(new L.Point(-30, 0));
+        map.fire("moveend");
+
+        // A. Real zoom-cancel synchronous _proxy race:
+        // Ensure _proxy is synced to current view (same as after load/moveend), then call _animateZoom
+        // with unchanged center & zoom so _proxy synchronously calls _onZoomTransitionEnd() BEFORE SpriteLayer.#onZoomAnim.
+        map._animMoveEnd();
+        const countBeforeCancel = layer.redrawCount;
+        if (typeof map._animateZoom === "function") {
+          map._animateZoom(map.getCenter(), map.getZoom(), true, false);
+        }
+        // Layer must NOT be deadlocked: explicit redraw() and subsequent pan + moveend must succeed
+        const countAfterCancel = layer.redrawCount;
+        layer.redraw();
+        const countAfterManualRedraw = layer.redrawCount;
+        map.panBy([120, 0], { animate: false });
+        const countAfterPan = layer.redrawCount;
+        const centerPtAfterPan = map.latLngToContainerPoint([0, 0]);
+        const centerPxAfterPan = Array.from(
+          ctx.getImageData(Math.round(centerPtAfterPan.x + padX), Math.round(centerPtAfterPan.y + padY), 1, 1).data,
+        );
+
+        // B. Continuous pinch-zoom GPU scaling (0 redraws during fractional _move, smooth scale, crisp redraw on zoomend)
+        const baseZoom = map.getZoom();
+        const countBeforePinch = layer.redrawCount;
+        map._move(map.getCenter(), baseZoom + 0.35, { pinch: true });
+        map._move(map.getCenter(), baseZoom + 0.65, { pinch: true });
+        const countDuringPinch = layer.redrawCount;
+        const transformDuringPinch = canvas.style.transform;
+        const expectedPinchScale = map.getZoomScale(baseZoom + 0.65, baseZoom);
+        map.fire("zoomend");
+        const countAfterPinchEnd = layer.redrawCount;
+        const transformAfterPinchEnd = canvas.style.transform;
+
+        // C. viewreset recovery from an active real _animateZoom
+        map._animMoveEnd();
+        map._animateZoom(map.getCenter(), map.getZoom() + 1, true, false);
+        const countDuringViewResetAnim = layer.redrawCount;
+        layer.redraw();
+        const countSuppressedBeforeViewReset = layer.redrawCount;
+        map.fire("viewreset");
+        const countAfterViewReset = layer.redrawCount;
+
+        layer.remove();
+        map.remove();
+        return {
+          size: { x: size.x, y: size.y },
+          padX,
+          padY,
+          cssW,
+          cssH,
+          overscanPx,
+          countBeforeSmallPan,
+          countAfterSmallPanMove,
+          countBeforeCancel,
+          countAfterCancel,
+          countAfterManualRedraw,
+          countAfterPan,
+          centerPxAfterPan,
+          countBeforePinch,
+          countDuringPinch,
+          transformDuringPinch,
+          expectedPinchScale,
+          countAfterPinchEnd,
+          transformAfterPinchEnd,
+          countDuringViewResetAnim,
+          countSuppressedBeforeViewReset,
+          countAfterViewReset,
+        };
+      });
+
+      assert.equal(errors.length, 0, `[${browserName} / ${variant.label}] zoom-cancel/overscan pageerror: ${errors.join("; ")}`);
+      // D. Overscan assertions
+      assert.equal(res.cssW, res.size.x + res.padX * 2, `${variant.label}: canvas CSS width includes 2*padX`);
+      assert.equal(res.cssH, res.size.y + res.padY * 2, `${variant.label}: canvas CSS height includes 2*padY`);
+      assert.ok(res.overscanPx[2] > 180 && res.overscanPx[3] > 200, `${variant.label}: off-screen overscan sprite should be blue, got ${JSON.stringify(res.overscanPx)}`);
+      assert.equal(res.countAfterSmallPanMove, res.countBeforeSmallPan, `${variant.label}: small pan inside overscan margin skips move redraw`);
+
+      // A. Zoom-cancel assertions
+      assert.ok(res.countAfterManualRedraw > res.countAfterCancel, `${variant.label}: redraw() must not be deadlocked after canceled zoomanim`);
+      assert.ok(res.countAfterPan > res.countAfterManualRedraw, `${variant.label}: pan after canceled zoomanim must redraw`);
+      assert.ok(res.centerPxAfterPan[0] > 180 && res.centerPxAfterPan[3] > 200, `${variant.label}: center sprite redrawn cleanly after pan, got ${JSON.stringify(res.centerPxAfterPan)}`);
+
+      // B. Continuous pinch-zoom assertions
+      assert.equal(res.countDuringPinch, res.countBeforePinch, `${variant.label}: 0 redraws during continuous pinch zoom`);
+      const pinchScaleMatch = /scale\(([-\d.]+)\)/.exec(res.transformDuringPinch);
+      assert.ok(pinchScaleMatch, `${variant.label}: expected scale() during pinch, got ${res.transformDuringPinch}`);
+      assert.ok(
+        Math.abs(Number(pinchScaleMatch[1]) - res.expectedPinchScale) < 1e-4,
+        `${variant.label}: pinch scale ${pinchScaleMatch[1]} vs expected ${res.expectedPinchScale}`,
+      );
+      assert.ok(res.countAfterPinchEnd > res.countBeforePinch, `${variant.label}: crisp redraw occurs on zoomend after pinch`);
+      assert.ok(!res.transformAfterPinchEnd.includes("scale("), `${variant.label}: identity transform restored after pinch zoomend, got ${res.transformAfterPinchEnd}`);
+
+      // C. viewreset recovery assertions
+      assert.equal(res.countSuppressedBeforeViewReset, res.countDuringViewResetAnim, `${variant.label}: redraw suppressed during zoomanim`);
+      assert.ok(res.countAfterViewReset > res.countDuringViewResetAnim, `${variant.label}: viewreset clears zoomanim lock and redraws`);
+
+      await context.close();
+    }
+    console.log("  [15/15] Zoom-cancel _proxy race, pinch-zoom GPU scaling, viewreset & overscan (L2 & L1): PASS");
+
+    console.log(`test:e2e PASS (${browserName}) — all 15 checks passed with 0 errors`);
     } finally {
       await browser.close();
     }
